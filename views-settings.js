@@ -148,10 +148,18 @@ export function openProfileSettingsSheet(ctx) {
         </div>
 
         <div class="ex-hint-box stack-sm">
+          <strong>Время отдыха</strong>
+          <label class="field-label" for="restStrengthSec">Силовые подходы · секунды</label>
+          <input type="number" min="15" max="600" step="5" class="input" id="restStrengthSec" inputmode="numeric" placeholder="По программе" value="${esc(settings.restStrengthSec || '')}">
+          <label class="field-label" for="restCoreSec">Планка · секунды</label>
+          <input type="number" min="15" max="600" step="5" class="input" id="restCoreSec" inputmode="numeric" placeholder="По программе" value="${esc(settings.restCoreSec || '')}">
+          <span class="muted">Оставьте пустым, чтобы использовать время из программы.</span>
+        </div>
+        <div class="ex-hint-box stack-sm">
           <div class="row-between">
             <strong>Приватная синхронизация GitHub</strong>
             <span class="status-pill ${ghConnected ? (syncState.status === 'error' ? 'danger' : 'ok') : ''}">
-              ${ghConnected ? (syncState.status === 'error' ? '✕ Ошибка' : '✓ Подключено') : 'Локально'}
+              ${ghConnected ? (syncState.status === 'error' ? '✕ Ошибка' : syncState.status === 'syncing' ? 'Обмен…' : !navigator.onLine ? 'Офлайн' : Number(settings.localUpdatedAt) > Number(settings.ghLastSyncAt || 0) ? 'Ожидает синхр.' : '✓ Подключено') : 'Локально'}
             </span>
           </div>
           <div class="muted" style="font-size:12.5px;">
@@ -196,6 +204,18 @@ export function openProfileSettingsSheet(ctx) {
     `,
     onMount: (root) => {
       root.querySelector('#profCloseBtn').addEventListener('click', async () => {
+        for (const key of ['restStrengthSec', 'restCoreSec']) {
+          const field = root.querySelector('#' + key);
+          const val = field.value === '' ? null : Number(field.value);
+          if (val !== null && (!Number.isInteger(val) || val < 15 || val > 600)) {
+            showToast('Время отдыха: от 15 до 600 секунд или пустое поле');
+            return;
+          }
+        }
+        for (const key of ['restStrengthSec', 'restCoreSec']) {
+          const val = root.querySelector('#' + key).value;
+          await updateSetting(key, val === '' ? null : Number(val));
+        }
         const nameVal = root.querySelector('#profNameInput').value.trim();
         if (nameVal && nameVal !== dataset.profile?.display_name) {
           dataset.profile = { ...(dataset.profile || {}), display_name: nameVal };

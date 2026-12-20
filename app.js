@@ -76,6 +76,7 @@ let autoSyncTimer = null;
 let restInterval = null;
 let holdStopwatch = null; // { ei, si, startedAtMs, timerId }
 let isFinishing = false;
+let workoutClock = null;
 
 const syncState = { status: 'idle', error: '' };
 const ui = {
@@ -90,6 +91,11 @@ const ui = {
   historyTemplate: 'all',
   historyExercise: 'all',
   analyticsKey: '',
+  analyticsPeriod: 'cycle',
+  programTab: 'A',
+  historyCalendarOpen: false,
+  activeExercise: null,
+  activeDraftId: null,
 };
 
 const mainEl = document.getElementById('mainContent');
@@ -148,6 +154,15 @@ function applyTheme() {
   }
 }
 
+function syncLabelText() {
+  if (!isGitHubConfigured(settings)) return 'Только на устройстве';
+  if (!navigator.onLine) return 'Офлайн · локально';
+  if (syncState.status === 'syncing') return 'Синхронизация…';
+  if (syncState.status === 'error') return 'Ошибка синхронизации';
+  if (Number(settings.localUpdatedAt) > Number(settings.ghLastSyncAt || 0)) return 'Ожидает синхронизации';
+  if (!settings.ghLastSyncAt) return 'Не синхронизировано';
+  return 'GitHub · ' + new Date(settings.ghLastSyncAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+}
 function updateProfileChrome() {
   const name = dataset.profile?.display_name || 'Профиль';
   const initial = (name.trim()[0] || 'П').toUpperCase();
@@ -157,14 +172,9 @@ function updateProfileChrome() {
   document.querySelectorAll('[data-sync-dot]').forEach((el) => {
     el.className = `sync-dot ${isGitHubConfigured(settings) ? syncState.status : ''}`;
   });
-  const syncLabel = !isGitHubConfigured(settings)
-    ? 'Локально'
-    : syncState.status === 'syncing'
-      ? 'Синхронизация…'
-      : syncState.status === 'error'
-        ? 'Ошибка sync'
-        : 'GitHub Sync';
-  document.querySelectorAll('[data-sync-label]').forEach((el) => { el.textContent = syncLabel; });
+  const syncLabel = syncLabelText();
+  document.querySelectorAll('[data-sync-label], [data-save-status]').forEach((el) => { el.textContent = syncLabel; });
+  document.querySelectorAll('[data-sync-dot]').forEach((el) => { el.title = syncLabel; });
 }
 
 async function updateSetting(key, value) {
@@ -213,8 +223,8 @@ async function syncPull({ force = false, silent = true } = {}) {
       dataset = merged;
       await saveDataset(dataset);
       await updateSetting('ghRemoteSha', res.sha);
-      await updateSetting('ghLastSyncAt', Date.now());
       await updateSetting('localUpdatedAt', Math.max(localUpdated, remoteUpdated, Date.now()));
+      await updateSetting('ghLastSyncAt', Date.now());
       syncState.status = 'synced';
       updateProfileChrome();
       render();
@@ -312,7 +322,7 @@ function getCtx() {
 function playSoftChime() {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
+    if (!AudioCtx) throw new Error('Audio unavailable');
     const ctx = new AudioCtx();
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -386,21 +396,27 @@ function renderRestTimerDock() {
   const ss = String(remSec % 60).padStart(2, '0');
 
   restTimerDock.hidden = false;
+  const timerKey = [t.label, t.targetEndMs, t.pausedRemainingSec, done].join('|');
+  if (restTimerDock.dataset.timerKey === timerKey && restTimerDock.querySelector('.rest-timer-clock')) {
+    restTimerDock.querySelector('.rest-timer-clock').textContent = mm + ':' + ss;
+    return;
+  }
+  restTimerDock.dataset.timerKey = timerKey;
   restTimerDock.innerHTML = `
     <div class="rest-timer-pill ${done ? 'done' : ''}">
-      <div class="row">
+      <div class="timer-info">
         <span class="rest-timer-clock num">${mm}:${ss}</span>
-        <div>
-          <div style="font-size:13px;font-weight:700;">${done ? '✓ Отдых завершён' : esc(t.label)}</div>
-          <div class="muted" style="font-size:11.5px;">${paused ? 'На паузе' : done ? 'Готовы к подходу' : 'Таймер отдыха'}</div>
+        <div class="timer-label">
+          <strong>${done ? 'Готово' : 'Отдых'}</strong>
+          <span class="muted">${paused ? 'На паузе' : esc(t.label)}</span>
         </div>
       </div>
-      <div class="row-wrap">
-        <button type="button" class="btn btn-glass btn-sm" id="rtToggleBtn">${paused ? '▶ Старт' : '⏸ Пауза'}</button>
+      <div class="timer-actions">
+        <button type="button" class="btn btn-glass btn-sm" id="rtToggleBtn" aria-label="${paused ? 'Продолжить' : 'Пауза'}">${paused ? '▶' : 'Ⅱ'}</button>
         <button type="button" class="btn btn-glass btn-sm" id="rtPlus15">+15с</button>
-        <button type="button" class="btn btn-glass btn-sm" id="rtPlus30">+30с</button>
-        <button type="button" class="btn btn-glass btn-sm" id="rtReset">↺</button>
-        <button type="button" class="icon-btn" id="rtClose" aria-label="Скрыть таймер">✕</button>
+        <button type="button" class="btn btn-glass btn-sm timer-extra" id="rtPlus30">+30с</button>
+        <button type="button" class="btn btn-glass btn-sm timer-extra" id="rtReset" aria-label="Сбросить таймер">↺</button>
+        <button type="button" class="btn btn-glass btn-sm" id="rtClose">${done ? 'Готово' : 'Пропустить'}</button>
       </div>
     </div>
   `;
@@ -448,6 +464,7 @@ function renderRestTimerDock() {
 
   restTimerDock.querySelector('#rtClose').addEventListener('click', async () => {
     if (draft) draft.restTimer = null;
+    clearInterval(restInterval); restInterval = null;
     await persistDraft();
     renderRestTimerDock();
   });
@@ -456,6 +473,26 @@ function renderRestTimerDock() {
 // ============================================================
 // HOME VIEW
 // ============================================================
+function intensityGuide(value) {
+  if (value === 'light') return { rir: '4–5', note: 'Оставьте запас 4–5 повторений, при необходимости уменьшите вес.' };
+  if (value === 'moderate') return { rir: '2–3', note: 'Оставьте 2–3 повторения в запасе.' };
+  return { rir: '2–3', note: 'Повышайте вес только при комфортной технике; без отказа.' };
+}
+function weekOverview() {
+  const today = todayMoscowISO();
+  const day = new Date(today + 'T12:00:00Z');
+  day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
+  const names = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+  const cells = names.map((name, i) => {
+    const d = new Date(day); d.setUTCDate(d.getUTCDate() + i);
+    const iso = d.toISOString().slice(0, 10);
+    const list = (dataset.sessions || []).filter(x => x.date === iso && x.status === 'completed');
+    const strength = list.some(x => getSessionSetCounts(x).dynamicSets > 0);
+    const core = list.some(x => getSessionSetCounts(x).plankSets > 0);
+    return `<div class="week-day ${iso === today ? 'today' : ''} ${strength || core ? 'trained' : ''}" aria-label="${name} ${formatDateRu(iso)}: ${strength ? 'Силовая' : core ? 'Планка' : 'Нет тренировки'}"><span>${name}</span><strong>${d.getUTCDate()}</strong><span>${strength ? '✓' : core ? 'К' : '·'}</span></div>`;
+  }).join('');
+  return `<section class="glass-panel stack-sm"><div class="row-between"><h2 class="section-title">Эта неделя</h2><button class="btn btn-glass btn-sm" id="homeHistoryBtn" type="button">История →</button></div><div class="week-grid">${cells}</div></section>`;
+}
 function renderHomeView() {
   const m = computeDashboardMetrics(dataset);
   const templates = dataset.templates || [];
@@ -468,9 +505,9 @@ function renderHomeView() {
           <h1 class="page-title">Дневник тренировок</h1>
         </div>
         <section class="glass-panel stack" style="padding:26px;">
-          <h2 class="section-title">Приватный профиль готов</h2>
+          <h2 class="section-title">Добавьте свою историю</h2>
           <p class="secondary" style="margin:0;">
-            В публичном приложении нет демонстрационных или чужих тренировок. Загрузите свой файл <code>workout_diary_seed.json</code> или подключите приватный репозиторий GitHub.
+            Импортируйте файл с тренировками или подключите приватное хранилище GitHub. Данные не появятся в публичном приложении.
           </p>
           <div class="row-wrap" style="margin-top:6px;">
             <button type="button" class="btn btn-primary" id="homeImportBtn">Импортировать историю (JSON)</button>
@@ -505,16 +542,52 @@ function renderHomeView() {
 
   mainEl.innerHTML = `
     <div class="stack-lg">
-      <div class="page-head">
+      <div class="page-head home-heading">
         <h1 class="page-title">${esc(dataset.profile?.display_name || 'Главная')}</h1>
-        <div class="row-wrap">
+        <div class="row-wrap home-meta">
           ${m.meanEnergy !== null ? `<span class="status-pill num">Ср. энергия ${formatDecimalRu(m.meanEnergy, 2)}/10</span>` : ''}
           ${m.nextCheckpoint ? `<span class="status-pill accent num">Контрольная точка: №${m.nextCheckpoint}</span>` : '<span class="status-pill ok">✓ Все точки цикла пройдены</span>'}
         </div>
       </div>
 
+      <!-- Next Workout Quick Start / Continue Draft -->
+      <section class="glass-panel stack home-hero">
+        <div class="row-between">
+          <div>
+            <h2 class="section-title">${draft ? 'Незавершённая тренировка' : `Следующая тренировка — №${m.nextStrengthSessionNo}/${m.strengthTarget}`}</h2>
+            <div class="muted">${draft ? `Черновик от ${formatDateRu(draft.date)} · День ${draft.template_id || 'Планка'}` : `По порядку после ${m.lastSession?.template_id || '—'} предлагается день ${m.suggestedTemplateId}. Можно выбрать любой шаблон.`}</div>
+          </div>
+        </div>
+
+        ${!draft ? `
+          <div class="row-wrap" style="justify-content:space-between;">
+            <div class="segmented segmented-full" role="group" aria-label="Выбор шаблона дня">
+              ${templates.map((t) => {
+                const shortDay = t.name === 'Понедельник' ? 'Пн' : t.name === 'Среда' ? 'Ср' : t.name === 'Пятница' ? 'Пт' : t.name;
+                return `<button type="button" class="seg-btn ${ui.preStartTemplate === t.id ? 'active' : ''}" data-home-tpl="${esc(t.id)}">${esc(t.id)} · ${esc(shortDay)}</button>`;
+              }).join('')}
+            </div>
+            <div class="segmented segmented-full" role="group" aria-label="Интенсивность">
+              ${Object.entries(INTENSITY_LABELS).map(([k, lbl]) => `
+                <button type="button" class="seg-btn ${ui.preStartIntensity === k ? 'active' : ''}" data-home-int="${k}">${lbl}</button>
+              `).join('')}
+            </div>
+          </div>
+          <div class="muted intensity-guide">RIR ${intensityGuide(ui.preStartIntensity).rir} · ${esc(intensityGuide(ui.preStartIntensity).note)}</div>
+          ${chosenTpl ? `<details class="quick-preview"><summary>Упражнения дня</summary><ul>${(chosenTpl.exercises || []).map(e => `<li>${esc(getExerciseDef(dataset, e.exercise_id).name)}</li>`).join('')}</ul></details>` : ''}
+          <label class="row compact-checkbox"><input type="checkbox" id="homePlankToggle" ${ui.preStartIncludePlank && !plankPlan?.completedAll ? 'checked' : ''}> Добавить планку${plankPlan?.completedAll ? ' (вне завершённого цикла)' : ''}</label>
+        ` : ''}
+
+        <div class="home-actions">
+          <button type="button" class="btn btn-primary btn-full" id="homeStartBtn">
+            ${draft ? 'Продолжить тренировку' : 'Начать тренировку'}
+          </button>
+          ${!draft ? `<button type="button" class="btn btn-glass" id="homeStartPlankOnlyBtn">Только планка</button>` : ''}
+        </div>
+      </section>
+
       <!-- Two independent cycle indicators -->
-      <div class="grid-2">
+      <div class="cycle-grid">
         <section class="glass-panel stack-sm">
           <div class="row-between">
             <h2 class="section-title">Full Body</h2>
@@ -554,44 +627,6 @@ function renderHomeView() {
         </section>
       </div>
 
-      <!-- Next Workout Quick Start / Continue Draft -->
-      <section class="glass-panel stack">
-        <div class="row-between">
-          <div>
-            <h2 class="section-title">${draft ? 'Незавершённая тренировка' : `Следующая тренировка — №${m.nextStrengthSessionNo}/${m.strengthTarget}`}</h2>
-            <div class="muted">${draft ? `Черновик от ${formatDateRu(draft.date)} · День ${draft.template_id || 'Планка'}` : `По порядку после ${m.lastSession?.template_id || '—'} предлагается день ${m.suggestedTemplateId}. Можно выбрать любой шаблон.`}</div>
-          </div>
-        </div>
-
-        ${!draft ? `
-          <div class="row-wrap" style="justify-content:space-between;">
-            <div class="segmented segmented-full" role="group" aria-label="Выбор шаблона дня">
-              ${templates.map((t) => {
-                const shortDay = t.name === 'Понедельник' ? 'Пн' : t.name === 'Среда' ? 'Ср' : t.name === 'Пятница' ? 'Пт' : t.name;
-                return `<button type="button" class="seg-btn ${ui.preStartTemplate === t.id ? 'active' : ''}" data-home-tpl="${esc(t.id)}">${esc(t.id)} · ${esc(shortDay)}</button>`;
-              }).join('')}
-            </div>
-            <div class="segmented segmented-full" role="group" aria-label="Интенсивность">
-              ${Object.entries(INTENSITY_LABELS).map(([k, lbl]) => `
-                <button type="button" class="seg-btn ${ui.preStartIntensity === k ? 'active' : ''}" data-home-int="${k}">${lbl}</button>
-              `).join('')}
-            </div>
-          </div>
-          ${chosenTpl ? `
-            <div class="muted" style="font-size:13px;">
-              ${(chosenTpl.exercises || []).map((e) => esc(getExerciseDef(dataset, e.exercise_id).name)).join(' · ')}
-            </div>
-          ` : ''}
-        ` : ''}
-
-        <div class="row-wrap">
-          <button type="button" class="btn btn-primary" id="homeStartBtn">
-            ${draft ? 'Продолжить тренировку' : 'Начать тренировку'}
-          </button>
-          ${!draft ? `<button type="button" class="btn btn-glass" id="homeStartPlankOnlyBtn">Только планка</button>` : ''}
-        </div>
-      </section>
-
       <!-- Last Workout Summary -->
       ${m.lastSession ? `
         <section class="glass-panel stack-sm">
@@ -610,6 +645,8 @@ function renderHomeView() {
           </div>
         </section>
       ` : ''}
+      ${weekOverview()}
+      <div class="muted home-sync" data-save-status>${esc(syncLabelText())}</div>
     </div>
   `;
 
@@ -625,13 +662,15 @@ function renderHomeView() {
       renderHomeView();
     });
   });
+  mainEl.querySelector('#homeHistoryBtn')?.addEventListener('click', () => setTab('history'));
+  mainEl.querySelector('#homePlankToggle')?.addEventListener('change', e => { ui.preStartIncludePlank = e.target.checked; });
   mainEl.querySelector('#homeStartBtn')?.addEventListener('click', async () => {
     if (!draft) {
       await createWorkoutDraft({
         date: todayMoscowISO(),
         templateId: ui.preStartTemplate || m.suggestedTemplateId,
         intensity: ui.preStartIntensity || 'moderate',
-        includePlank: true,
+        includePlank: Boolean(mainEl.querySelector('#homePlankToggle')?.checked),
         usePlankSuggestion: false,
       });
     }
@@ -742,7 +781,50 @@ async function createWorkoutDraft({ date, templateId, intensity, recoveryNote = 
   await persistDraft();
 }
 
+function exerciseComplete(ex) {
+  const sets = ex.sets.filter(s => !s.is_warmup);
+  return Boolean(ex.skipped || (sets.length && sets.every(s => s.done)));
+}
+function currentExerciseIndex() {
+  if (!draft) return -1;
+  if (ui.activeDraftId !== draft.draft_id) {
+    ui.activeDraftId = draft.draft_id;
+    ui.activeExercise = null;
+  }
+  if (ui.activeExercise === null || (ui.activeExercise !== -1 && !draft.exercises[ui.activeExercise])) {
+    ui.activeExercise = draft.exercises.findIndex(ex => !exerciseComplete(ex));
+  }
+  return ui.activeExercise;
+}
+function effectiveRest(ex) {
+  return isPlankExerciseId(ex.exercise_id) ? (Number(settings.restCoreSec) || ex.target_snapshot?.rest_sec || 35)
+    : (Number(settings.restStrengthSec) || ex.target_snapshot?.rest_sec || 90);
+}
+function focusExercise(index) {
+  ui.activeExercise = index;
+  renderWorkoutView();
+  if (index >= 0) requestAnimationFrame(() => mainEl.querySelector('[data-ex-idx="' + index + '"]')?.scrollIntoView({ block: 'start', behavior: 'instant' }));
+}
+function advanceExercise(index) {
+  const next = draft.exercises.findIndex((ex, i) => i > index && !exerciseComplete(ex));
+  const fallback = draft.exercises.findIndex(ex => !exerciseComplete(ex));
+  focusExercise(next >= 0 ? next : fallback);
+}
+function updateWorkoutClock() {
+  clearInterval(workoutClock);
+  workoutClock = null;
+  if (!draft || ui.tab !== 'workout') return;
+  const update = () => {
+    const seconds = Math.max(0, Math.floor((Date.now() - (draft?.started_at_ms || Date.now())) / 1000));
+    const el = document.getElementById('workoutElapsed');
+    if (el) el.textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+  };
+  update();
+  workoutClock = setInterval(update, 1000);
+}
 function renderWorkoutView() {
+  document.body.classList.toggle('workout-active', Boolean(draft));
+  if (!draft) { clearInterval(workoutClock); workoutClock = null; }
   const m = computeDashboardMetrics(dataset);
   const templates = dataset.templates || [];
   const plankPlan = getNextPlankPlan(dataset);
@@ -826,6 +908,7 @@ function renderWorkoutView() {
   }
 
   // Render active workout draft
+  const activeIdx = currentExerciseIndex();
   let plannedWorking = 0;
   let completedWorking = 0;
   for (const ex of draft.exercises) {
@@ -846,29 +929,36 @@ function renderWorkoutView() {
     const plannedDef = ex.planned_exercise_id !== ex.exercise_id ? getExerciseDef(dataset, ex.planned_exercise_id) : null;
     const doneCnt = ex.sets.filter((s) => !s.is_warmup && s.done).length;
     const totalCnt = ex.sets.filter((s) => !s.is_warmup).length;
+    const expanded = activeIdx === ei;
+    const complete = exerciseComplete(ex);
 
     return `
-      <section class="glass-panel ex-panel ${ex.skipped ? 'is-skipped' : ''}" data-ex-idx="${ei}">
-        <div class="ex-head">
-          <div style="min-width:0;">
-            <h2 class="ex-title">${esc(def.name)}</h2>
-            <div class="ex-meta-line num">
-              ${isPlank
-                ? `Удержание · отдых ${ex.target_snapshot?.rest_sec || 35} сек · выполнено ${doneCnt}/${totalCnt}`
-                : `${ex.target_snapshot?.sets || totalCnt} × ${ex.target_snapshot?.rep_min || 8}–${ex.target_snapshot?.rep_max || 12} · отдых ${ex.target_snapshot?.rest_sec || 90} сек · ${esc(LOAD_BASIS_LABELS[ex.load_basis] || '')} · ${doneCnt}/${totalCnt}`}
-            </div>
-            ${plannedDef ? `<div class="status-pill" style="margin-top:6px;width:fit-content;">⇄ Замена (план: ${esc(plannedDef.name)})</div>` : ''}
+      <section class="glass-panel ex-panel ${ex.skipped ? 'is-skipped' : ''} ${expanded ? 'is-expanded' : 'is-collapsed'} ${complete ? 'is-complete' : ''}" data-ex-idx="${ei}">
+        <button type="button" class="exercise-toggle" data-expand-ex="${ei}" aria-expanded="${expanded}">
+          <span class="ex-index">${complete ? '✓' : ei + 1}</span>
+          <span class="ex-heading">
+            <span class="ex-title">${esc(def.name)}</span>
+            <span class="ex-meta-line num">${ex.skipped ? 'Пропущено' : isPlank ? `Удержание · ${doneCnt}/${totalCnt}` : `${totalCnt} × ${ex.target_snapshot?.rep_min || 8}–${ex.target_snapshot?.rep_max || 12} · ${doneCnt}/${totalCnt}`}</span>
+          </span>
+          <span class="exercise-chevron">${expanded ? '⌃' : '⌄'}</span>
+        </button>
+        <div class="ex-content stack" ${expanded ? '' : 'hidden'}>
+          <div class="row-between exercise-meta">
+            <span class="muted">${isPlank ? 'Удержание' : esc(LOAD_BASIS_LABELS[ex.load_basis] || '')} · отдых ${effectiveRest(ex)}с</span>
+            <details class="exercise-menu"><summary aria-label="Действия упражнения">⋯</summary>
+              <div class="exercise-menu-items">
+                ${!isPlank ? `<button type="button" class="btn btn-glass" data-swap-ex="${ei}">Заменить</button>` : ''}
+                <button type="button" class="btn btn-glass" data-skip-ex="${ei}">${ex.skipped ? 'Вернуть' : 'Пропустить'}</button>
+                ${!isPlank && !ex.skipped ? `<button type="button" class="btn btn-glass" data-add-warmup="${ei}">+ Разминка</button>` : ''}
+                ${!isPlank && !isBw && !ex.skipped ? `<button type="button" class="btn btn-glass" data-copy-w="${ei}">Копировать вес</button>` : ''}
+              </div>
+            </details>
           </div>
-          <div class="row" style="gap:6px;">
-            ${!isPlank ? `<button type="button" class="btn btn-glass btn-sm" data-swap-ex="${ei}">Заменить</button>` : ''}
-            <button type="button" class="btn btn-glass btn-sm" data-skip-ex="${ei}">${ex.skipped ? 'Вернуть' : 'Пропустить'}</button>
-          </div>
-        </div>
-
-        ${!ex.skipped ? `
+          ${plannedDef ? `<div class="muted">Замена: ${esc(plannedDef.name)}</div>` : ''}
+          ${!ex.skipped ? `
           <div class="ex-hint-box">
-            <div><strong>Прошлый сопоставимый факт:</strong> <span class="num">${lastComp ? `${formatDateRu(lastComp.date)} · ${esc(formatExerciseFactSummary(lastComp.exercise, lastComp.workingSets))}` : 'нет записей для этого варианта'}</span></div>
-            ${suggestion ? `<div class="muted"><strong>Ориентир (необязательно):</strong> ${esc(suggestion.label)} — ${esc(suggestion.detail)}</div>` : ''}
+            <div><strong>Прошлый раз:</strong> <span class="num">${lastComp ? esc(formatExerciseFactSummary(lastComp.exercise, lastComp.workingSets)) : 'нет сопоставимых записей'}</span></div>
+            ${!isPlank ? `<div class="muted"><strong>Цель: RIR ${intensityGuide(draft.planned_intensity).rir}</strong>${draft.planned_intensity !== 'light' && suggestion ? ` · ${esc(suggestion.label)}` : ' · снизьте вес при необходимости'}</div>` : `<div class="muted">План: ${ex.sets[0]?.target_duration_sec || '—'} сек · запишите факт</div>`}
           </div>
 
           ${isBw ? `
@@ -922,30 +1012,28 @@ function renderWorkoutView() {
             }).join('')}
           </div>
 
-          <div class="row-wrap">
-            <button type="button" class="btn btn-glass btn-sm" data-add-set="${ei}">+ Подход</button>
-            ${!isPlank ? `<button type="button" class="btn btn-glass btn-sm" data-add-warmup="${ei}">+ Разминка</button>` : ''}
-            ${!isPlank && !isBw ? `<button type="button" class="btn btn-glass btn-sm" data-copy-w="${ei}">Скопировать вес ↓</button>` : ''}
-            <button type="button" class="btn btn-glass btn-sm" data-manual-rest="${ei}">⏱ Отдых ${ex.target_snapshot?.rest_sec || (isPlank ? 35 : 90)}с</button>
+          <div class="exercise-actions">
+            <button type="button" class="btn btn-glass" data-add-set="${ei}">+ Подход</button>
+            ${!isPlank ? `<button type="button" class="btn btn-glass" data-repeat-set="${ei}">Как прошлый</button>` : ''}
+            <button type="button" class="btn btn-glass" data-manual-rest="${ei}">Отдых ${effectiveRest(ex)}с</button>
           </div>
-        ` : `<div class="muted">Упражнение пропущено и не войдёт в выполненные подходы.</div>`}
+          ` : `<div class="muted">Упражнение пропущено.</div>`}
+        </div>
       </section>
     `;
   }).join('');
 
   mainEl.innerHTML = `
-    <div class="stack-lg">
-      <div class="page-head">
-        <div>
-          <h1 class="page-title">${draft.template_id ? `День ${esc(draft.template_id)}` : 'Блок планки'} · ${formatDateRu(draft.date)}</h1>
-          <div class="muted num">Выполнено подходов: <strong>${completedWorking} / ${plannedWorking}</strong> · черновик сохраняется автоматически</div>
-        </div>
-        <div class="row-wrap">
-          <button type="button" class="btn btn-glass btn-sm" id="discardDraftBtn">Отменить</button>
-          <button type="button" class="btn btn-primary" id="finishWorkoutBtn">Завершить</button>
-        </div>
+    <div class="stack workout-stack">
+      <div class="workout-progress">
+        <div class="row-between"><strong>${draft.template_id ? `День ${esc(draft.template_id)}` : 'Планка'} · ${formatDateRu(draft.date)}</strong><span class="num elapsed" id="workoutElapsed">0:00</span></div>
+        <div class="row-between muted"><span>${completedWorking}/${plannedWorking} подходов · ${esc(INTENSITY_LABELS[draft.planned_intensity] || 'Умеренная')}</span><span>Автосохранение</span></div>
+        <div class="progress-track"><div class="progress-fill" style="width:${plannedWorking ? completedWorking / plannedWorking * 100 : 0}%"></div></div>
       </div>
-
+      <div class="workout-finish-bar">
+        <button type="button" class="btn btn-glass" id="discardDraftBtn">Отменить</button>
+        <button type="button" class="btn btn-primary" id="finishWorkoutBtn">Завершить</button>
+      </div>
       ${exercisesHtml}
 
       <div class="row-wrap" style="justify-content:flex-end;">
@@ -953,6 +1041,31 @@ function renderWorkoutView() {
       </div>
     </div>
   `;
+
+  updateWorkoutClock();
+  mainEl.querySelectorAll('[data-expand-ex]').forEach(btn => btn.addEventListener('click', () => {
+    const i = Number(btn.dataset.expandEx);
+    if (ui.activeExercise === i) { ui.activeExercise = -1; renderWorkoutView(); }
+    else focusExercise(i);
+  }));
+  mainEl.querySelectorAll('[data-repeat-set]').forEach(btn => btn.addEventListener('click', async () => {
+    const ei = Number(btn.dataset.repeatSet), ex = draft.exercises[ei];
+    const si = ex.sets.findIndex(st => !st.is_warmup && !st.done);
+    if (si < 0) { showToast('Все рабочие подходы отмечены'); return; }
+    const previous = ex.sets.slice(0, si).reverse().find(st => !st.is_warmup && st.done);
+    const last = getLastComparableExercise(dataset, ex.exercise_id, ex.equipment_id);
+    const source = previous || last?.workingSets?.[Math.min(ex.sets.slice(0, si).filter(st => !st.is_warmup).length, (last?.workingSets?.length || 1) - 1)];
+    if (!source || !(source.reps > 0)) { showToast('Пока нет прошлого подхода'); return; }
+    const target = ex.sets[si];
+    if (ex.load_basis === 'bodyweight_plus_external') {
+      target.external_weight_kg = source.external_weight_kg ?? 0;
+      target.assistance_kg = source.assistance_kg ?? null;
+    } else target.weight_kg = source.weight_kg ?? target.weight_kg;
+    target.reps = source.reps;
+    await persistDraft();
+    renderWorkoutView();
+    showToast('Заполнено по прошлому подходу. Проверьте и подтвердите факт.');
+  }));
 
   // Bind weight/reps/sec/RIR inputs with instant autosave
   mainEl.querySelectorAll('[data-set-w]').forEach((inp) => {
@@ -1032,22 +1145,25 @@ function renderWorkoutView() {
       const [ei, si] = btn.dataset.toggleDone.split(':').map(Number);
       const ex = draft.exercises[ei];
       const st = ex.sets[si];
+      if (btn.disabled) return;
       const isPlank = isPlankExerciseId(ex.exercise_id);
       if (!st.done) {
         if (isPlank) {
-          if (!st.duration_sec && st.target_duration_sec) st.duration_sec = st.target_duration_sec;
           if (!st.duration_sec || st.duration_sec <= 0) { showToast('Укажите секунды удержания'); return; }
         } else {
           if (!st.reps || st.reps <= 0) { showToast('Введите выполненные повторения'); return; }
         }
+        btn.disabled = true;
         st.done = true;
         await persistDraft();
-        startRestTimer(ex.target_snapshot?.rest_sec || (isPlank ? 35 : 90), getExerciseDef(dataset, ex.exercise_id).name);
+        await startRestTimer(effectiveRest(ex), getExerciseDef(dataset, ex.exercise_id).name);
       } else {
+        btn.disabled = true;
         st.done = false;
         await persistDraft();
       }
-      renderWorkoutView();
+      if (exerciseComplete(ex) && st.done) advanceExercise(ei);
+      else renderWorkoutView();
     });
   });
 
@@ -1144,9 +1260,12 @@ function renderWorkoutView() {
   mainEl.querySelectorAll('[data-skip-ex]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const ei = Number(btn.dataset.skipEx);
-      draft.exercises[ei].skipped = !draft.exercises[ei].skipped;
+      const ex = draft.exercises[ei];
+      if (!ex.skipped && ex.sets.some(st => st.done)) { showToast('Сначала снимите отметки выполненных подходов'); return; }
+      ex.skipped = !ex.skipped;
       await persistDraft();
-      renderWorkoutView();
+      if (ex.skipped) advanceExercise(ei);
+      else renderWorkoutView();
     });
   });
 
@@ -1158,7 +1277,7 @@ function renderWorkoutView() {
     btn.addEventListener('click', () => {
       const ei = Number(btn.dataset.manualRest);
       const ex = draft.exercises[ei];
-      startRestTimer(ex.target_snapshot?.rest_sec || 90, getExerciseDef(dataset, ex.exercise_id).name);
+      startRestTimer(effectiveRest(ex), getExerciseDef(dataset, ex.exercise_id).name);
     });
   });
 
@@ -1190,6 +1309,7 @@ function renderWorkoutView() {
 
 function openSwapExerciseSheet(exIndex) {
   const ex = draft.exercises[exIndex];
+  if (ex.sets.some(st => st.done)) { showToast('Нельзя заменить упражнение с записанными подходами.'); return; }
   const alts = ex.target_snapshot?.alternatives || [];
   const allNonPlank = (dataset.exercise_catalog || []).filter((e) => !isPlankExerciseId(e.id) && e.id !== ex.exercise_id);
 
@@ -1278,6 +1398,7 @@ function openFinishWorkoutSheet() {
 
   const hasSkippedSets = (doneDynamic < plannedDynamic) || (donePlank < plannedPlank);
   const partialPlank = donePlank > 0 && donePlank < 6;
+  const plankCycleOpen = !getNextPlankPlan(dataset)?.completedAll;
 
   openSheet({
     title: 'Завершить тренировку',
@@ -1295,25 +1416,25 @@ function openFinishWorkoutSheet() {
         </div>
       ` : ''}
 
-      ${donePlank > 0 ? `
+      ${donePlank > 0 && plankCycleOpen ? `
         <label class="ex-hint-box row" style="cursor:pointer;">
           <input type="checkbox" id="finCountPlank" ${partialPlank ? '' : 'checked'} style="width:20px;height:20px;">
           <span><strong>Засчитать блок планки в цикл 10 занятий</strong>${partialPlank ? ' (сокращённый блок — требуется явное подтверждение)' : ''}</span>
         </label>
       ` : ''}
 
-      <div class="grid-2">
-        <div>
-          <label class="field-label" for="finEnergy">Энергия 1–10 (необязательно)</label>
-          <input type="text" inputmode="numeric" class="input" id="finEnergy" placeholder="пусто = не указано">
+      <div class="stack-sm">
+        <div class="field-label">Энергия (необязательно)</div>
+        <div class="energy-scale" role="group" aria-label="Энергия 1–10">
+          ${Array.from({ length: 10 }, (_, i) => `<button type="button" class="choice-btn" data-energy="${i+1}" aria-pressed="false">${i+1}</button>`).join('')}
         </div>
-        <div>
-          <label class="field-label" for="finWellbeing">Самочувствие</label>
-          <select class="select" id="finWellbeing">
-            <option value="">Не указано</option>
-            ${WELLBEING_OPTIONS.map((w) => `<option value="${esc(w)}">${esc(w)}</option>`).join('')}
-          </select>
+        <input type="hidden" id="finEnergy" value="">
+        <div class="row-between muted"><span>Мало сил</span><span>Много сил</span></div>
+        <div class="field-label">Самочувствие</div>
+        <div class="wellbeing-grid" role="group" aria-label="Самочувствие">
+          ${WELLBEING_OPTIONS.map(w => `<button type="button" class="choice-btn" data-wellbeing="${esc(w)}" aria-pressed="false">${esc(w)}</button>`).join('')}
         </div>
+        <input type="hidden" id="finWellbeing" value="">
       </div>
 
       <div id="finSafetyNotice" class="ex-hint-box" style="border-color:var(--danger);" hidden>
@@ -1332,10 +1453,14 @@ function openFinishWorkoutSheet() {
     onMount: (root) => {
       const wbSel = root.querySelector('#finWellbeing');
       const notice = root.querySelector('#finSafetyNotice');
-      wbSel.addEventListener('change', () => {
-        const v = wbSel.value.toLowerCase();
-        notice.hidden = !(v.includes('дискомфорт') || v.includes('плох'));
-      });
+      for (const [selector, field, key] of [['[data-energy]', root.querySelector('#finEnergy'), 'energy'], ['[data-wellbeing]', wbSel, 'wellbeing']]) {
+        root.querySelectorAll(selector).forEach(btn => btn.addEventListener('click', () => {
+          field.value = field.value === btn.dataset[key] ? '' : btn.dataset[key];
+          root.querySelectorAll(selector).forEach(b => b.setAttribute('aria-pressed', String(b.dataset[key] === field.value)));
+          const v = wbSel.value.toLowerCase();
+          notice.hidden = !(v.includes('дискомфорт') || v.includes('плох'));
+        }));
+      }
       root.querySelector('#finCancel').addEventListener('click', closeSheet);
       root.querySelector('#finConfirmBtn').addEventListener('click', async () => {
         if (isFinishing || !draft) return;
@@ -1391,7 +1516,7 @@ function openFinishWorkoutSheet() {
 
           const elapsedMin = draft.started_at_ms ? Math.max(1, Math.round((Date.now() - draft.started_at_ms) / 60000)) : null;
           const newSession = normalizeSession({
-            id: `session-${draft.date}-${Date.now()}`,
+            id: `session-${draft.date}-${draft.started_at_ms || draft.draft_id}`,
             date: draft.date,
             template_id: doneDynamic > 0 ? draft.template_id : null,
             status: 'completed',
@@ -1404,17 +1529,22 @@ function openFinishWorkoutSheet() {
             exercises: builtExercises,
           });
 
-          dataset.sessions = renumberSessions([...(dataset.sessions || []), newSession]);
+          dataset.sessions = renumberSessions([...(dataset.sessions || []).filter(s => s.id !== newSession.id), newSession]);
           const savedSession = dataset.sessions.find((s) => s.id === newSession.id) || newSession;
 
+          await persistDataset();
           draft = null;
           await saveDraft(null);
-          await persistDataset();
           renderRestTimerDock();
           closeSheet();
           ui.tab = 'home';
+          ui.preStartTemplate = null;
           render();
           openPostWorkoutSummary(savedSession);
+        } catch (error) {
+          showToast('Не удалось сохранить тренировку. Проверьте и повторите.');
+          btn.disabled = false;
+          console.error(error);
         } finally {
           isFinishing = false;
         }
@@ -1456,6 +1586,8 @@ function openPostWorkoutSummary(session) {
         <span class="status-pill accent">Планка: ${m.completedPlankSessions}/${m.plankTarget}</span>
         ${session.duration_min ? `<span class="status-pill num">${session.duration_min} мин</span>` : ''}
       </div>
+      <div class="secondary">Энергия: ${session.energy_1_10 ?? "—"}/10 · ${esc(session.wellbeing || "самочувствие не указано")}</div>
+      <div class="muted" data-save-status>${esc(syncLabelText())}</div>
       <div class="muted num">Подходов: ${counts.dynamicSets} динамических${counts.plankSets ? ` + ${counts.plankSets} удержаний (${counts.plankSeconds}с)` : ''}</div>
       <div class="stack-sm">${comparisons}</div>
     `,
@@ -1474,6 +1606,8 @@ function setTab(tab) {
 }
 
 function render() {
+  document.body.classList.toggle('workout-active', ui.tab === 'workout' && Boolean(draft));
+  if (ui.tab !== 'workout' || !draft) { clearInterval(workoutClock); workoutClock = null; }
   document.querySelectorAll('[data-tab]').forEach((el) => {
     el.classList.toggle('active', el.dataset.tab === ui.tab);
   });
@@ -1488,18 +1622,7 @@ function render() {
   else if (ui.tab === 'program') renderProgramView(ctx);
 }
 
-function lockViewportZoom() {
-  ['gesturestart', 'gesturechange', 'gestureend'].forEach((evt) => {
-    document.addEventListener(evt, (e) => e.preventDefault(), { passive: false });
-  });
-  document.addEventListener('touchmove', (e) => {
-    if (e.touches && e.touches.length > 1) e.preventDefault();
-  }, { passive: false });
-}
-
 async function bootstrap() {
-  lockViewportZoom();
-
   document.querySelectorAll('[data-nav-icon]').forEach((el) => {
     const key = el.dataset.navIcon;
     el.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${NAV_ICONS[key] || ''}</svg>`;
@@ -1521,6 +1644,7 @@ async function bootstrap() {
 
   const updateOnline = () => {
     if (offlineBadge) offlineBadge.hidden = navigator.onLine;
+    updateProfileChrome();
     if (navigator.onLine && isGitHubConfigured(settings)) syncPush({ silent: true });
   };
   window.addEventListener('online', updateOnline);

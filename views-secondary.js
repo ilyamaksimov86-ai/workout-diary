@@ -114,6 +114,7 @@ export function renderHistoryView(ctx) {
   // Filters
   const filtered = completed.filter((s) => {
     if (ui.historyTemplate !== 'all' && s.template_id !== ui.historyTemplate) return false;
+    if (ui.historyMonthFilter && !s.date.startsWith(ui.historyMonthFilter)) return false;
     if (ui.historyExercise !== 'all') {
       const hasEx = (s.exercises || []).some((e) => e.exercise_id === ui.historyExercise);
       if (!hasEx) return false;
@@ -134,7 +135,9 @@ export function renderHistoryView(ctx) {
         <button type="button" class="btn btn-glass btn-sm" id="addCalEventBtn">+ Пропуск / перенос</button>
       </div>
 
-      <section class="glass-panel stack">
+      <details class="glass-panel calendar-box" id="historyCalendar" ${ui.historyCalendarOpen ? 'open' : ''}>
+        <summary class="calendar-summary">Календарь · ${esc(monthTitle(ui.historyMonth))}</summary>
+        <div class="stack">
         <div class="row-between">
           <button type="button" class="icon-btn" id="calPrevBtn" aria-label="Предыдущий месяц">‹</button>
           <h2 class="section-title">${esc(monthTitle(ui.historyMonth))}</h2>
@@ -162,7 +165,8 @@ export function renderHistoryView(ctx) {
             `).join('')}
           </div>
         ` : ''}
-      </section>
+        </div>
+      </details>
 
       <section class="stack">
         <div class="row-wrap">
@@ -171,6 +175,10 @@ export function renderHistoryView(ctx) {
               <button type="button" class="seg-btn ${ui.historyTemplate === t ? 'active' : ''}" data-hist-tpl="${t}">${t === 'all' ? 'Все' : `День ${t}`}</button>
             `).join('')}
           </div>
+          <select class="select" id="histMonthFilter" aria-label="Месяц тренировок">
+            <option value="">Все даты</option>
+            ${[...new Set(completed.map(s => s.date.slice(0,7)))].map(ym => `<option value="${ym}" ${ui.historyMonthFilter === ym ? 'selected' : ''}>${esc(monthTitle(ym))}</option>`).join('')}
+          </select>
           <select class="select" id="histExFilter" style="max-width:260px;" aria-label="Фильтр по упражнению">
             <option value="all">Все упражнения</option>
             ${exOptions}
@@ -206,6 +214,7 @@ export function renderHistoryView(ctx) {
     </div>
   `;
 
+  mainEl.querySelector('#historyCalendar')?.addEventListener('toggle', e => { ui.historyCalendarOpen = e.target.open; });
   mainEl.querySelector('#calPrevBtn')?.addEventListener('click', () => {
     ui.historyMonth = shiftMonthKey(ui.historyMonth, -1);
     rerender();
@@ -220,6 +229,7 @@ export function renderHistoryView(ctx) {
       rerender();
     });
   });
+  mainEl.querySelector('#histMonthFilter')?.addEventListener('change', e => { ui.historyMonthFilter = e.target.value; rerender(); });
   mainEl.querySelector('#histExFilter')?.addEventListener('change', (e) => {
     ui.historyExercise = e.target.value;
     rerender();
@@ -534,18 +544,58 @@ function openEditSessionSheet(ctx, session) {
 // ============================================================
 export function renderAnalyticsView(ctx) {
   const { mainEl, dataset, ui, rerender } = ctx;
-  const exOptions = getAnalyticsExerciseOptions(dataset);
+  const period = ui.analyticsPeriod || 'cycle';
+  const today = todayMoscowISO();
+  const day = new Date(today + 'T12:00:00Z');
+  day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
+  const weekStart = day.toISOString().slice(0,10);
+  const cycleStart = dataset.cycles?.find(c => c.id === 'fullbody-18')?.started_on
+    || (dataset.sessions || []).filter(s => s.cycle_session_no === 1).map(s => s.date).sort()[0];
+  const scoped = { ...dataset, sessions: (dataset.sessions || []).filter(s => {
+    if (s.status !== 'completed') return false;
+    if (period === 'week') return s.date >= weekStart && s.date <= today;
+    if (period === 'month') return s.date.slice(0,7) === today.slice(0,7);
+    if (period === 'cycle') return !cycleStart || s.date >= cycleStart;
+    return true;
+  }) };
+  const strengthCount = scoped.sessions.filter(s => getSessionSetCounts(s).dynamicSets > 0).length;
+  const totalCount = scoped.sessions.length;
+  const energies = scoped.sessions.map(s => s.energy_1_10).filter(v => v !== null && v !== undefined && Number.isFinite(Number(v))).map(Number);
+  const rirs = [];
+  const weeklyGroups = new Map();
+  const wellbeing = new Map();
+  for (const sess of scoped.sessions) {
+    if (sess.wellbeing) wellbeing.set(sess.wellbeing, (wellbeing.get(sess.wellbeing) || 0) + 1);
+    for (const ex of sess.exercises || []) {
+      if (isPlankExerciseId(ex.exercise_id)) continue;
+      const sets = (ex.sets || []).filter(isWorkingSet).filter(st => Number(st.reps) > 0);
+      for (const st of sets) if (st.rir !== null && st.rir !== undefined && !st.rir_is_lower_bound && Number.isFinite(Number(st.rir))) rirs.push(Number(st.rir));
+    }
+  }
+  for (const sess of (dataset.sessions || []).filter(s => s.status === 'completed' && s.date >= weekStart && s.date <= today)) {
+    for (const ex of sess.exercises || []) {
+      if (isPlankExerciseId(ex.exercise_id)) continue;
+      let group = getExerciseDef(dataset, ex.exercise_id).primary_group || 'Другое';
+      if (group === 'ноги / квадрицепсы') group = 'квадрицепсы';
+      if (group === 'ягодицы / задняя цепь') group = 'ягодицы / задняя цепь';
+      const sets = (ex.sets || []).filter(isWorkingSet).filter(st => Number(st.reps) > 0);
+      weeklyGroups.set(group, (weeklyGroups.get(group) || 0) + sets.length);
+    }
+  }
+  const groupLabels = { chest:'Грудь', back:'Спина', quadriceps:'Квадрицепсы', hamstrings:'Задняя поверхность бедра', shoulders:'Плечи', biceps:'Бицепс', triceps:'Трицепс', glutes:'Ягодицы', core:'Корпус' };
+  const avg = values => values.length ? formatDecimalRu(values.reduce((a,b) => a+b,0)/values.length,1) : '—';
+  const exOptions = getAnalyticsExerciseOptions(scoped);
   if (!ui.analyticsKey || !exOptions.some((o) => o.key === ui.analyticsKey)) {
     ui.analyticsKey = exOptions[0]?.key || '';
   }
 
   const selectedOpt = exOptions.find((o) => o.key === ui.analyticsKey) || null;
-  const series = selectedOpt ? computeExerciseSeries(dataset, selectedOpt.exercise_id, selectedOpt.equipment_id) : [];
+  const series = selectedOpt ? computeExerciseSeries(scoped, selectedOpt.exercise_id, selectedOpt.equipment_id) : [];
   const exDef = selectedOpt ? getExerciseDef(dataset, selectedOpt.exercise_id) : null;
   const isBodyweight = exDef?.default_load_basis === 'bodyweight_plus_external';
 
-  const plankStats = computePlankAnalytics(dataset);
-  const ef = computeEnergyAndFrequency(dataset);
+  const plankStats = computePlankAnalytics(scoped);
+  const ef = computeEnergyAndFrequency(scoped);
   const checkpoints = computeCheckpointComparison(dataset);
 
   const chartPoints = series.map((p) => ({
@@ -559,6 +609,26 @@ export function renderAnalyticsView(ctx) {
         <h1 class="page-title">Аналитика</h1>
       </div>
 
+      <div class="segmented period-tabs" role="group" aria-label="Период аналитики">
+        ${[['week','Неделя'],['month','Месяц'],['cycle','Цикл'],['all','Всё время']].map(([key,label]) => `<button type="button" class="seg-btn ${period === key ? 'active' : ''}" data-analytics-period="${key}" aria-pressed="${period === key}">${label}</button>`).join('')}
+      </div>
+      <section class="glass-panel stack">
+        <h2 class="section-title">Регулярность и самочувствие</h2>
+        <div class="analytics-kpis">
+          <div class="kpi"><span class="muted">Силовые</span><strong>${strengthCount}</strong></div>
+          <div class="kpi"><span class="muted">Все занятия</span><strong>${totalCount}</strong></div>
+          <div class="kpi"><span class="muted">Средняя энергия</span><strong>${avg(energies)}${energies.length ? '/10' : ''}</strong></div>
+          <div class="kpi"><span class="muted">Средний RIR</span><strong>${avg(rirs)}</strong><small class="muted">Точные оценки: ${rirs.length}</small></div>
+        </div>
+        <div class="row-wrap">${[...wellbeing.entries()].map(([label,count]) => `<span class="status-pill">${esc(label)} · ${count}</span>`).join('') || '<span class="muted">Самочувствие не указано</span>'}</div>
+        ${renderBarChartSVG(ef.energySeries.slice(-12).map(e => ({label:formatShortDateRu(e.date), value:e.energy})), {maxVal:10})}
+        <div class="row-wrap secondary">${ef.byWeek.map(([ym,cnt]) => `<span class="status-pill num">с ${formatShortDateRu(ym)}: ${cnt} зан.</span>`).join('')}</div>
+      </section>
+      <section class="glass-panel stack">
+        <h2 class="section-title">Подходы по группам · текущая неделя</h2>
+        <div class="muted">Только выполненные рабочие подходы, по основной группе упражнения.</div>
+        ${[...weeklyGroups.entries()].sort((a,b) => b[1]-a[1]).map(([group,count]) => `<div class="group-bar"><span>${esc(groupLabels[group] || group)}</span><strong class="num">${count}</strong><div class="progress-track"><div class="progress-fill" style="width:${count / Math.max(1,...weeklyGroups.values())*100}%"></div></div></div>`).join('') || '<div class="muted">На этой неделе нет силовых подходов.</div>'}
+      </section>
       <section class="glass-panel stack">
         <div class="row-between" style="flex-wrap:wrap;">
           <h2 class="section-title">Прогрессия по упражнению</h2>
@@ -627,17 +697,6 @@ export function renderAnalyticsView(ctx) {
       </section>
 
       <section class="glass-panel stack">
-        <h2 class="section-title">Энергия и регулярность</h2>
-        ${renderBarChartSVG(
-          ef.energySeries.map((e) => ({ label: formatShortDateRu(e.date), value: e.energy })),
-          { maxVal: 10, unit: '' }
-        )}
-        <div class="row-wrap secondary" style="font-size:13px;">
-          ${ef.byMonth.map(([ym, cnt]) => `<span class="status-pill num">${esc(monthTitle(ym))}: ${cnt} зан.</span>`).join('')}
-        </div>
-      </section>
-
-      <section class="glass-panel stack">
         <h2 class="section-title">Контрольные точки (6 / 12 / 18)</h2>
         <p class="muted" style="margin:0;">Сравнение фактических весов, повторений, RIR и энергии по этапам цикла.</p>
         <div class="data-table-wrap">
@@ -670,6 +729,7 @@ export function renderAnalyticsView(ctx) {
     </div>
   `;
 
+  mainEl.querySelectorAll('[data-analytics-period]').forEach(btn => btn.addEventListener('click', () => { ui.analyticsPeriod = btn.dataset.analyticsPeriod; rerender(); }));
   mainEl.querySelector('#anExSelect')?.addEventListener('change', (e) => {
     ui.analyticsKey = e.target.value;
     rerender();
@@ -680,8 +740,9 @@ export function renderAnalyticsView(ctx) {
 // PROGRAM VIEW (Editable Templates A/B/C + Plank 10-session table)
 // ============================================================
 export function renderProgramView(ctx) {
-  const { mainEl, dataset, openSheet, closeSheet, persistDataset, showToast, rerender } = ctx;
+  const { mainEl, dataset, ui, openSheet, closeSheet, persistDataset, showToast, rerender } = ctx;
   const templates = dataset.templates || [];
+  const selectedTab = ui.programTab === 'plank' ? 'plank' : templates.some(t => t.id === ui.programTab) ? ui.programTab : templates[0]?.id || 'plank';
   const plankCycle = (dataset.cycles || []).find((c) => c.id === 'plank-10');
   const plankPlan = getNextPlankPlan(dataset);
 
@@ -691,7 +752,10 @@ export function renderProgramView(ctx) {
         <h1 class="page-title">Программа</h1>
       </div>
 
-      ${templates.map((tpl) => {
+      <div class="segmented segmented-full" role="group" aria-label="День программы">
+        ${[...templates.map(t => [t.id, 'День ' + t.id]), ['plank', 'Планка']].map(([id,label]) => `<button type="button" class="seg-btn ${selectedTab === id ? 'active' : ''}" data-program-tab="${esc(id)}" aria-pressed="${selectedTab === id}">${esc(label)}</button>`).join('')}
+      </div>
+      ${templates.filter(t => t.id === selectedTab).map((tpl) => {
         const totalSets = (tpl.exercises || []).reduce((acc, e) => acc + (Number(e.sets) || 0), 0);
         return `
           <section class="glass-panel stack">
@@ -722,7 +786,7 @@ export function renderProgramView(ctx) {
         `;
       }).join('')}
 
-      ${plankCycle ? `
+      ${plankCycle && selectedTab === 'plank' ? `
         <section class="glass-panel stack">
           <div class="row-between">
             <div>
@@ -773,6 +837,7 @@ export function renderProgramView(ctx) {
     </div>
   `;
 
+  mainEl.querySelectorAll('[data-program-tab]').forEach(btn => btn.addEventListener('click', () => { ui.programTab = btn.dataset.programTab; rerender(); }));
   mainEl.querySelector('#confirmPlankOverrideBtn')?.addEventListener('click', async () => {
     const s = plankPlan.suggestion;
     plankCycle.confirmed_overrides = plankCycle.confirmed_overrides || {};
