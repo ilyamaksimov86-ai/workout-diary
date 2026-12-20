@@ -170,7 +170,9 @@ function updateProfileChrome() {
   document.querySelectorAll('[data-profile-initial]').forEach((el) => { el.textContent = initial; });
   document.querySelectorAll('[data-draft-dot]').forEach((el) => { el.hidden = !draft; });
   document.querySelectorAll('[data-sync-dot]').forEach((el) => {
-    el.className = `sync-dot ${isGitHubConfigured(settings) ? syncState.status : ''}`;
+    const configured = isGitHubConfigured(settings);
+    const pending = configured && (!navigator.onLine || Number(settings.localUpdatedAt) > Number(settings.ghLastSyncAt || 0));
+    el.className = `sync-dot ${configured ? (syncState.status === 'error' ? 'error' : syncState.status === 'syncing' ? 'syncing' : pending ? 'pending' : syncState.status) : ''}`;
   });
   const syncLabel = syncLabelText();
   document.querySelectorAll('[data-sync-label], [data-save-status]').forEach((el) => { el.textContent = syncLabel; });
@@ -666,6 +668,7 @@ function renderHomeView() {
   mainEl.querySelector('#homePlankToggle')?.addEventListener('change', e => { ui.preStartIncludePlank = e.target.checked; });
   mainEl.querySelector('#homeStartBtn')?.addEventListener('click', async () => {
     if (!draft) {
+      mainEl.querySelector('#homeStartBtn').disabled = true;
       await createWorkoutDraft({
         date: todayMoscowISO(),
         templateId: ui.preStartTemplate || m.suggestedTemplateId,
@@ -677,6 +680,7 @@ function renderHomeView() {
     setTab('workout');
   });
   mainEl.querySelector('#homeStartPlankOnlyBtn')?.addEventListener('click', async () => {
+    mainEl.querySelector('#homeStartPlankOnlyBtn').disabled = true;
     await createWorkoutDraft({
       date: todayMoscowISO(),
       templateId: null,

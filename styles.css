@@ -1395,3 +1395,9 @@ body:has(#restTimerDock:not([hidden])) .workout-progress { top:90px; }
   .home-meta { gap:5px; }
   .home-meta .status-pill { font-size:11.5px; }
 }
+
+/* Sticky headers must use the viewport as their scrolling ancestor. */
+@supports (overflow: clip) {
+  html, body { overflow-x:clip; overflow-y:visible; }
+}
+.sync-dot.pending { background:var(--warn); }
