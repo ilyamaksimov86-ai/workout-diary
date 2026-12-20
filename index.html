@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#06090f" id="themeColorMeta">
+  <meta name="description" content="Персональный офлайн-дневник силовых тренировок Full Body и прогрессии планки">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Тренировки">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+  <title>Дневник тренировок</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="ambient-orb orb-1"></div>
+    <div class="ambient-orb orb-2"></div>
+    <div class="ambient-orb orb-3"></div>
+  </div>
+
+  <div class="app-layout">
+    <!-- Desktop Sidebar (Liquid Glass) -->
+    <aside class="side-nav glass-surface" aria-label="Основная навигация">
+      <div class="side-brand" id="sideBrandBtn" role="button" tabindex="0" aria-label="На главную">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6.5 6.5v11M17.5 6.5v11M3.5 9v6M20.5 9v6M6.5 12h11"/>
+          </svg>
+        </span>
+        <span class="brand-title">Тренировки</span>
+      </div>
+
+      <nav class="side-nav-list">
+        <button type="button" class="side-nav-item" data-tab="home">
+          <span class="nav-icon" data-nav-icon="home"></span>
+          <span>Главная</span>
+        </button>
+        <button type="button" class="side-nav-item" data-tab="workout">
+          <span class="nav-icon" data-nav-icon="workout"></span>
+          <span>Тренировка</span>
+          <span class="draft-dot" data-draft-dot hidden title="Есть незавершённый черновик"></span>
+        </button>
+        <button type="button" class="side-nav-item" data-tab="history">
+          <span class="nav-icon" data-nav-icon="history"></span>
+          <span>История</span>
+        </button>
+        <button type="button" class="side-nav-item" data-tab="analytics">
+          <span class="nav-icon" data-nav-icon="analytics"></span>
+          <span>Аналитика</span>
+        </button>
+        <button type="button" class="side-nav-item" data-tab="program">
+          <span class="nav-icon" data-nav-icon="program"></span>
+          <span>Программа</span>
+        </button>
+      </nav>
+
+      <div class="side-footer">
+        <button type="button" class="profile-chip glass-pill" id="desktopProfileBtn" aria-label="Профиль и настройки">
+          <span class="profile-avatar" data-profile-initial>И</span>
+          <span class="profile-meta">
+            <span class="profile-name" data-profile-name>Профиль</span>
+            <span class="profile-sub" data-sync-label>Локально</span>
+          </span>
+          <span class="sync-dot" data-sync-dot></span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Column -->
+    <div class="content-col">
+      <!-- Compact Mobile Top Bar -->
+      <header class="mobile-header">
+        <div class="mobile-header-left">
+          <span class="brand-mark small" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <path d="M6.5 6.5v11M17.5 6.5v11M3.5 9v6M20.5 9v6M6.5 12h11"/>
+            </svg>
+          </span>
+          <span class="mobile-header-title" id="mobileHeaderTitle">Главная</span>
+          <span class="status-pill offline" id="offlineBadge" hidden>Офлайн</span>
+        </div>
+        <button type="button" class="profile-btn glass-pill" id="mobileProfileBtn" aria-label="Профиль и настройки">
+          <span class="sync-dot" data-sync-dot></span>
+          <span class="profile-avatar small" data-profile-initial>И</span>
+        </button>
+      </header>
+
+      <!-- Floating Rest Timer Pill (persists across tabs) -->
+      <div class="rest-timer-dock" id="restTimerDock" hidden role="region" aria-label="Таймер отдыха"></div>
+
+      <!-- Active View -->
+      <main class="main-content" id="mainContent" aria-live="polite"></main>
+    </div>
+
+    <!-- Floating Liquid Glass Mobile Dock -->
+    <nav class="bottom-dock glass-dock" aria-label="Мобильная навигация">
+      <button type="button" class="dock-item" data-tab="home">
+        <span class="nav-icon" data-nav-icon="home"></span>
+        <span>Главная</span>
+      </button>
+      <button type="button" class="dock-item" data-tab="workout">
+        <span class="nav-icon" data-nav-icon="workout"></span>
+        <span>Тренировка</span>
+        <span class="draft-dot" data-draft-dot hidden></span>
+      </button>
+      <button type="button" class="dock-item" data-tab="history">
+        <span class="nav-icon" data-nav-icon="history"></span>
+        <span>История</span>
+      </button>
+      <button type="button" class="dock-item" data-tab="analytics">
+        <span class="nav-icon" data-nav-icon="analytics"></span>
+        <span>Аналитика</span>
+      </button>
+      <button type="button" class="dock-item" data-tab="program">
+        <span class="nav-icon" data-nav-icon="program"></span>
+        <span>Программа</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Modal / Bottom Sheet Host -->
+  <div class="sheet-backdrop" id="sheetBackdrop" hidden>
+    <div class="sheet glass-sheet" id="sheetContainer" role="dialog" aria-modal="true"></div>
+  </div>
+
+  <!-- Toast Host -->
+  <div class="toast-host" id="toastHost" aria-live="assertive"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
